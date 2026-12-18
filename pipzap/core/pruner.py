@@ -119,7 +119,12 @@ class DependencyPruner:
 
     @classmethod
     def _find_redundant_deps(cls, dependencies: ProjectDependencies, keep: List[str]) -> Set[DepKeyT]:
-        """Identifies redundant direct dependencies, preserving those with direct or indirect markers."""
+        """Identifies redundant direct dependencies, preserving those with direct or indirect markers.
+
+        A dependency declared in an extra / dependency group is only redundant if the dependency that
+        brings it in is installed whenever it is: i.e. it lives in the same extra / group, or in the
+        base `[project.dependencies]`. A base dependency is never made redundant by an extra / group one.
+        """
         redundant = set()
         keep = [name.lower() for name in keep]
 
@@ -128,7 +133,10 @@ class DependencyPruner:
                 continue
 
             for other_dep in dependencies.direct:
-                if other_dep is dep:
+                if other_dep is dep or other_dep.name.lower() == dep.name.lower():
+                    continue
+
+                if not cls._installed_whenever(other_dep, dep):
                     continue
 
                 # If other_dep can reach dep...
@@ -144,22 +152,30 @@ class DependencyPruner:
 
         return redundant
 
+    @staticmethod
+    def _installed_whenever(other: Dependency, dep: Dependency) -> bool:
+        """Checks that `other` is installed in every environment where `dep` is."""
+        if not other.groups and not other.extras:
+            return True  # base dependencies are always installed
+
+        return other.groups == dep.groups and other.extras == dep.extras
+
     @classmethod
     def _is_in_transitive(cls, root: DepKeyT, target: DepKeyT, graph: Dict[DepKeyT, List[DepKeyT]]) -> bool:
-        """Checks if target is in the transitive closure of root."""
+        """Checks if target (by package name) is in the transitive closure of root."""
         visited = set()
         stack = [root]
 
         while stack:
             current = stack.pop()
-            if current == target:
+            if current[0] == target[0]:
                 return True
 
-            if current in visited:
+            if current[0] in visited:
                 continue
 
-            visited.add(current)
-            stack.extend(graph.get(current, []))
+            visited.add(current[0])
+            stack.extend(graph.get(current) or graph.get((current[0], frozenset(), frozenset()), []))
 
         return False
 

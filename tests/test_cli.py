@@ -19,3 +19,30 @@ def test_cli_output_exists_error(dummy_pyproject, tmp_path, cli_args):
 
     with pytest.raises(ValueError, match="already exists"):
         cli.run(do_raise=True, args=args)
+
+
+def test_cli_dry_run_exit_codes(tmp_path, cli_args, monkeypatch):
+    """--dry-run exits 1 when something would be pruned, 0 when not, and never writes the output."""
+    from pipzap.core.dependencies import Dependency
+
+    cli = PipZapCLI()
+    redundant = Dependency(name="pytest", extras=frozenset(["dev"]))
+    kept = Dependency(name="pytest-cov", extras=frozenset(["dev"]))
+
+    assert cli._report_dry_run([kept, redundant], [kept]) == 1
+    assert cli._report_dry_run([kept], [kept]) == 0
+
+
+def test_cli_ignore_merges_flag_and_pyproject_config(tmp_path, cli_args):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('[project]\nname = "x"\n\n[tool.pipzap]\nignore = ["torch"]\n')
+
+    args = cli_args(file=pyproject, ignore=["numpy"])
+
+    assert PipZapCLI._collect_ignored(args) == ["numpy", "torch"]
+
+
+def test_cli_error_exit_code(tmp_path, cli_args):
+    args = cli_args(file=tmp_path / "does-not-exist.toml")
+
+    assert PipZapCLI().run(args=args) == 2

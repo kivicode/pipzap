@@ -1,7 +1,7 @@
 import argparse
 import sys
 from pathlib import Path
-from typing import Dict, Optional, Set, Type
+from typing import Dict, List, Optional, Set, Type
 
 from loguru import logger
 
@@ -13,6 +13,7 @@ from pipzap.formatting import CondaFormatter, PoetryFormatter, RequirementsTXTFo
 from pipzap.formatting.base import DependenciesFormatter
 from pipzap.parsing import DependenciesParser, ProjectConverter, Workspace
 from pipzap.parsing.workspace import BackupPath
+from pipzap.utils.io import read_toml
 
 KNOWN_FORMATTERS: Dict[SourceFormat, Type[DependenciesFormatter]] = {
     SourceFormat.POETRY: PoetryFormatter,
@@ -30,7 +31,13 @@ class PipZapCLI:
         )
         self._setup_parser()
 
-    def run(self, do_raise: bool = False, args: Optional[argparse.Namespace] = None) -> None:
+    def run(self, do_raise: bool = False, args: Optional[argparse.Namespace] = None) -> int:
+        """Runs PipZap.
+
+        Returns:
+            Exit code: 0 - ok (with `--dry-run`: nothing to prune), 1 - `--dry-run` found redundant dependencies,
+            2 - an error occurred.
+        """
         args = args or self.parser.parse_args()
 
         if not args.verbose:
@@ -41,7 +48,10 @@ class PipZapCLI:
         version_level(f"Starting PipZap v{zap_version} (uv v{uv_version})")
 
         if args.version:
-            return
+            return 0
+
+        if not args.file and Path("pyproject.toml").is_file():
+            args.file = Path("pyproject.toml")  # lets pre-commit hooks run without any arguments
 
         if not args.file:
             self.parser.error("The following argument is required: file")
@@ -81,6 +91,7 @@ class PipZapCLI:
                     args.file = temp_reqs_path
                     logger.info("No source file found, using discovered packages only")
 
+            ignore = self._collect_ignored(args)
             logger.success(f"Starting processing {args.file}")
 
             to_backup = [
@@ -96,7 +107,7 @@ class PipZapCLI:
                 parsed = DependenciesParser.parse(workspace, source_format)
                 pruned = DependencyPruner.prune(
                     parsed,
-                    args.keep,
+                    ignore,
                     preserve_all=args.preserve_all,
                     workspace=workspace,
                 )
@@ -113,12 +124,15 @@ class PipZapCLI:
                         else:
                             logger.info(f"Excluded {filtered_count} unused packages")
 
+                if args.dry_run:
+                    return self._report_dry_run(parsed.direct, pruned.direct)
+
                 result = KNOWN_FORMATTERS[args.format or source_format](workspace, pruned).format()
 
             if not args.output:
                 logger.success("Result:")
                 print("\n" + result)
-                return
+                return 0
 
             args.output.write_text(result)
             logger.success(f"Results written to {args.output}")
@@ -129,6 +143,8 @@ class PipZapCLI:
                     temp_reqs_path.unlink()
                     logger.debug("Cleaned up temporary requirements file")
 
+            return 0
+
         except Exception as err:
             if args.verbose:
                 logger.exception(err)
@@ -137,6 +153,36 @@ class PipZapCLI:
 
             if do_raise:
                 raise err
+
+            return 2
+
+    @staticmethod
+    def _report_dry_run(before: list, after: list) -> int:
+        """Prints the dependencies that would be pruned. Returns 1 if there are any, 0 otherwise."""
+        kept = {dep.key for dep in after}
+        redundant = [dep for dep in before if dep.key not in kept]
+
+        if not redundant:
+            logger.success("No redundant dependencies")
+            return 0
+
+        logger.error(f"{len(redundant)} redundant direct dependencies (already installed transitively):")
+        for dep in redundant:
+            scope = [f"extra: {e}" for e in sorted(dep.extras)] + [f"group: {g}" for g in sorted(dep.groups)]
+            logger.error(f"  {dep.name}" + (f" [{', '.join(scope)}]" if scope else ""))
+
+        return 1
+
+    @staticmethod
+    def _collect_ignored(args: argparse.Namespace) -> List[str]:
+        """Merges `--ignore` with `[tool.pipzap] ignore = [...]` from the pyproject.toml being processed."""
+        ignore = list(args.ignore or [])
+
+        if args.file and Path(args.file).name == "pyproject.toml" and Path(args.file).is_file():
+            configured = read_toml(Path(args.file)).get("tool", {}).get("pipzap", {}).get("ignore", [])
+            ignore.extend(str(name) for name in configured)
+
+        return ignore
 
     def _setup_parser(self):
         self.parser.add_argument("file", type=Path, nargs="?", help="Path to the dependency file")
@@ -169,12 +215,22 @@ class PipZapCLI:
             help="Python version (required for requirements.txt)",
         )
         self.parser.add_argument(
+            "-i",
             "-k",
+            "--ignore",
             "--keep",
+            dest="ignore",
             type=str,
             nargs="+",
             metavar="PACKAGE_NAME",
-            help="Not prune this package",
+            help="Never prune these packages (also read from [tool.pipzap] ignore = [...] in pyproject.toml). "
+            "`--keep` is an alias",
+        )
+        self.parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Don't write anything: print the redundant dependencies and exit with code 1 if there are any "
+            "(0 if none, 2 on errors). Meant for CI and pre-commit",
         )
         self.parser.add_argument(
             "-V",

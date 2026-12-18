@@ -65,7 +65,8 @@ def cli_args():
             "python_version": "3.8",
             "version": kwargs.get("version", False),
             "discover": kwargs.get("discover", False),
-            "keep": kwargs.get("keep", None),
+            "ignore": kwargs.get("ignore", kwargs.get("keep", None)),
+            "dry_run": kwargs.get("dry_run", False),
             "preserve_all": kwargs.get("preserve_all", False),
         }
         return Namespace(**defaults)
