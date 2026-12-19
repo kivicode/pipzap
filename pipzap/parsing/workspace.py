@@ -72,7 +72,11 @@ class Workspace:
         if self.source_path:
             extra_backup_files = [backup.with_path(self.source_path.parent) for backup in extra_backup or []]
 
-        self._extra_backup_source = [file for file in extra_backup_files if file.path.is_file()]
+        self._extra_backup_source = [
+            file
+            for file in extra_backup_files
+            if no_isolation and file.path != self.source_path and file.path.is_file()
+        ]
         self._extra_backup_target: List[BackupPath] = []
 
         if self.source_path and self._no_isolation and not self._restore_backup:
@@ -138,7 +142,7 @@ class Workspace:
         self._backup.with_path(self._base)
 
         logger.debug(f"Backing up (copying) '{self.source_path}' -> '{self._backup.path}'")
-        shutil.copyfile(self.source_path, self._backup.path)
+        shutil.copy2(self.source_path, self._backup.path)
 
         self._extra_backup_target = []
         for extra_backup in self._extra_backup_source:
@@ -151,12 +155,14 @@ class Workspace:
                 f"Backing up ({'copying' if extra_backup.keep else 'moving'}) "
                 f"'{extra_backup.path}' -> '{target.path}'"
             )
-            backup_op = shutil.copyfile if extra_backup.keep else shutil.move
 
             if extra_backup.keep and extra_backup.path == target.path:
                 continue
 
-            backup_op(str(extra_backup.path.absolute()), target.path)
+            if extra_backup.keep:
+                shutil.copy2(extra_backup.path, target.path)
+            else:
+                shutil.move(str(extra_backup.path.absolute()), target.path)
 
         if not self._no_isolation:
             # same path otherwise
@@ -171,7 +177,7 @@ class Workspace:
         Removes the temporary directory unless in debug mode.
         """
 
-        if self._restore_backup:
+        if self._no_isolation and self._restore_backup:
             to_restore = []
             if self._backup:
                 to_restore.append(self._backup)

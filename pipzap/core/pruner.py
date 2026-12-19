@@ -2,10 +2,11 @@ from dataclasses import replace
 from typing import Dict, List, Optional, Set, Tuple
 
 from loguru import logger
+from packaging.utils import canonicalize_name
 
 from pipzap.core.dependencies import Dependency, DepKeyT, ProjectDependencies
+from pipzap.formatting.uv import UVFormatter
 from pipzap.parsing.workspace import Workspace
-from pipzap.utils.io import read_toml, write_toml
 
 
 class DependencyPruner:
@@ -24,7 +25,7 @@ class DependencyPruner:
         Args:
             resolved_deps: Parsed and resolved dependencies and the internal dependency tree to prune.
             keep: Package names to not prune.
-            preserve_all: If True, re-lock pruned deps and add back any that would be missing.
+            preserve_all: If True, retain the original declarations if any scope loses requirements.
             workspace: Workspace for re-locking (required if preserve_all is True).
 
         Returns:
@@ -45,90 +46,66 @@ class DependencyPruner:
             f"redundant dependencies, kept {len(pruned)}"
         )
 
-        if not preserve_all or not workspace:
-            return replace(resolved_deps, direct=pruned)
+        candidate = replace(resolved_deps, direct=pruned)
+        if preserve_all and workspace and redundant and not cls._preserves_scopes(candidate, workspace):
+            logger.warning("Preserve-all: retaining original declarations to avoid losing dependencies")
+            return replace(resolved_deps, direct=list(resolved_deps.direct))
+        return candidate
 
-        missing, original_lock = cls._find_missing_after_prune(pruned, workspace)
-        if not missing:
-            return replace(resolved_deps, direct=pruned)
+    @staticmethod
+    def _preserves_scopes(candidate: ProjectDependencies, workspace: Workspace) -> bool:
+        project = candidate.uv_pyproject_source
+        if project is None:
+            raise ValueError("Preserve-all requires a parsed pyproject.toml")
 
-        logger.info(f"Preserve-all: adding back {len(missing)} missing deps: {', '.join(missing)}")
-        pruned_names = {dep.name.lower() for dep in pruned}
+        scopes: List[Tuple[str, ...]] = [("--no-default-groups",)]
+        for extra in project["project"].get("optional-dependencies", {}):
+            scopes.append(("--no-default-groups", "--extra", extra))
+        for group in project.get("dependency-groups", {}):
+            scopes.append(("--only-group", group))
 
-        for dep in resolved_deps.direct:
-            if dep.name.lower() in missing and dep.name.lower() not in pruned_names:
-                pruned.append(dep)
-                pruned_names.add(dep.name.lower())
-                missing.discard(dep.name.lower())
+        def export(scope: Tuple[str, ...]) -> Set[str]:
+            output = workspace.run(
+                ["uv", "export", "--frozen", "--no-hashes", "--no-header", "--no-emit-project", *scope],
+                "preserve-all export",
+            )
+            return {
+                line.strip()
+                for line in output.splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            }
 
-        if missing:
-            lock_packages = {p["name"].lower(): p for p in original_lock.get("package", [])}
-            for name in missing:
-                if name in lock_packages and name not in pruned_names:
-                    pkg = lock_packages[name]
-                    new_dep = Dependency(
-                        name=pkg["name"],
-                        pinned_version=pkg.get("version"),
-                    )
-                    pruned.append(new_dep)
-                    pruned_names.add(name)
-
-        return replace(resolved_deps, direct=pruned)
-
-    @classmethod
-    def _find_missing_after_prune(
-        cls,
-        pruned_deps: List[Dependency],
-        workspace: "Workspace",
-    ) -> Tuple[Set[str], dict]:
-        """Re-lock pruned deps and find packages that would be missing compared to original.
-
-        Returns:
-            Tuple of (missing package names, original lock data).
-        """
-        original_lock = read_toml(workspace.base / "uv.lock")
-        original_packages = {p["name"].lower() for p in original_lock.get("package", [])}
-
-        pyproject_path = workspace.base / "pyproject.toml"
-        pyproject = read_toml(pyproject_path)
-
-        pruned_dep_strs = []
-        for dep in pruned_deps:
-            dep_str = dep.name
-            if dep.required_extras:
-                dep_str += f"[{','.join(sorted(dep.required_extras))}]"
-            if dep.pinned_version:
-                dep_str += f"=={dep.pinned_version}"
-            if dep.marker:
-                dep_str += f"; {dep.marker}"
-            pruned_dep_strs.append(dep_str)
-
-        pyproject["project"]["dependencies"] = pruned_dep_strs
-        write_toml(pyproject, pyproject_path)
-
+        original = {scope: export(scope) for scope in scopes}
+        project_path = workspace.base / "pyproject.toml"
         lock_path = workspace.base / "uv.lock"
-        if lock_path.exists():
+        source, lock = project_path.read_bytes(), lock_path.read_bytes()
+        try:
+            project_path.write_text(UVFormatter(workspace, candidate).format())
             lock_path.unlink()
-
-        workspace.run(["uv", "lock"], "preserve-all re-lock")
-        pruned_lock = read_toml(workspace.base / "uv.lock")
-        pruned_packages = {p["name"].lower() for p in pruned_lock.get("package", [])}
-
-        missing = original_packages - pruned_packages - {"generated-project"}
-        return missing, original_lock
+            workspace.run(["uv", "lock"], "preserve-all re-lock")
+            return all(requirements <= export(scope) for scope, requirements in original.items())
+        finally:
+            # Other formatters may export the original resolution after validation.
+            project_path.write_bytes(source)
+            lock_path.write_bytes(lock)
 
     @classmethod
     def _find_redundant_deps(cls, dependencies: ProjectDependencies, keep: List[str]) -> Set[DepKeyT]:
         """Identifies redundant direct dependencies, preserving those with direct or indirect markers."""
         redundant = set()
-        keep = [name.lower() for name in keep]
+        kept_names = {canonicalize_name(name) for name in keep}
+        protected = {
+            dep.key
+            for dep in dependencies.direct
+            if dep.marker or dep.indirect_markers or dep.required_extras or dep.key[0] in kept_names
+        }
 
         for dep in dependencies.direct:
-            if dep.marker is not None or dep.indirect_markers or dep.name.lower() in keep:
+            if dep.key in protected:
                 continue
 
             for other_dep in dependencies.direct:
-                if other_dep is dep:
+                if other_dep.key == dep.key or other_dep.marker or other_dep.groups or other_dep.extras:
                     continue
 
                 # If other_dep can reach dep...

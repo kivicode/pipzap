@@ -37,7 +37,7 @@ Moreover, even in well-maintained codebases, accidental over-specification creep
 - **Python Version Handling**: Extracts from `pyproject.toml` or accepts via CLI for `requirements.txt`.
 - **Isolated Resolution**: Resolves dependencies in a temporary, isolated environment to avoid impacting your project.
 - **Dependency Discovery**: Scan source files with `--discover` to find actually used packages.
-- **Preserve All Mode**: Use `--preserve-all` to ensure no transitive dependencies are lost after pruning.
+- **Preserve All Mode**: Use `--preserve-all` to verify the pruned dependency set in each installation scope.
 - **Verbose Logging**: Optional rich logging for detailed insights.
 
 ## Installation
@@ -62,7 +62,8 @@ pipzap pyproject.toml -o pruned.toml -f poetry -v
 - Python version is auto-detected from `pyproject.toml` when present.
 - Output format defaults to the input format unless specified with `-f/--format` (e.g., `-f requirements`).
 - Use `-d/--discover` to scan Python source files and keep only packages that are actually imported.
-- Use `--preserve-all` to re-verify the pruned output and add back any dependencies that would be missing.
+- Repeat `--keep` to protect packages during pruning and discovery, e.g. `pipzap pyproject.toml --keep torch --keep my_package`. Names are matched using Python distribution name normalization.
+- Use `--preserve-all` to check the base install, each extra and each standalone group. PipZap keeps the original declarations if any scope loses an exported requirement, including a pinned version.
 
 ## Supported Formats
 

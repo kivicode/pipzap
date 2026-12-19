@@ -89,7 +89,7 @@ def test_concurrent_dependency_resolution(make_pyproject):
         "project": {
             "name": "dummy",
             "version": "0.1.0",
-            "dependencies": ["packageA==1.0.0"],
+            "dependencies": ["packaging==24.2"],
             "requires-python": "==3.8",
         },
         "tool": {"uv": {"sources": {}}},
@@ -112,7 +112,7 @@ def test_concurrent_dependency_resolution(make_pyproject):
     for t in threads:
         t.join()
 
-    assert all(count == 1 for count in results)
+    assert results == [1] * len(threads)
 
 
 def test_invalid_python_version_specifications(make_pyproject):

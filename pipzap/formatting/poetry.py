@@ -1,6 +1,7 @@
 from typing import Dict, Optional
 
 import tomlkit
+from packaging.utils import canonicalize_name
 
 from pipzap.core.source_format import SourceFormat
 from pipzap.formatting._uv_to_poetry import UVToPoetryConverter
@@ -32,7 +33,7 @@ class PoetryFormatter(DependenciesFormatter):
         return tomlkit.dumps(pyproject)
 
     def _filter_pyproject(self, pyproject: dict) -> dict:
-        kept_names = {dep.name.lower() for dep in self.dependencies.direct}
+        kept_names = {canonicalize_name(dep.name) for dep in self.dependencies.direct}
 
         self._remove_irrelevant_sections(pyproject)
         poetry = pyproject.get("tool", {}).get("poetry", {})
@@ -72,7 +73,8 @@ class PoetryFormatter(DependenciesFormatter):
         }
 
         if not filtered_groups:
-            return poetry.pop("group", None)
+            poetry.pop("group", None)
+            return
 
         poetry["group"] = filtered_groups
 
@@ -84,13 +86,16 @@ class PoetryFormatter(DependenciesFormatter):
             kept_names: Set of dependency names to retain.
         """
         extras = poetry.get("extras", {})
-        filtered_extras = {
-            extra: tomlkit.array([dep for dep in deps if dep.lower() in kept_names]).multiline(True)
-            for extra, deps in extras.items()
-            if [dep for dep in deps if dep.lower() in kept_names]
-        }
+        filtered_extras = {}
+        for extra, names in extras.items():
+            kept = [name for name in names if canonicalize_name(name) in kept_names]
+            if kept:
+                entries = tomlkit.array().multiline(True)
+                entries.extend(kept)
+                filtered_extras[extra] = entries
         if not filtered_extras:
-            return poetry.pop("extras", None)
+            poetry.pop("extras", None)
+            return
 
         poetry["extras"] = filtered_extras
 
@@ -105,7 +110,8 @@ class PoetryFormatter(DependenciesFormatter):
 
         filtered_sources = [source for source in sources if source["name"] in used_sources]
         if not filtered_sources:
-            return poetry.pop("source", None)
+            poetry.pop("source", None)
+            return
 
         poetry["source"] = filtered_sources
 
@@ -135,6 +141,7 @@ class PoetryFormatter(DependenciesFormatter):
             return True
 
         return any(
-            dep.name.lower() == name.lower() and (group in dep.groups if group else not dep.groups)
+            canonicalize_name(dep.name) == canonicalize_name(name)
+            and (group in dep.groups if group else not dep.groups)
             for dep in self.dependencies.direct
         )

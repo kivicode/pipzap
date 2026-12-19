@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import tomlkit
 import tomlkit.items
 from loguru import logger
+from packaging.utils import canonicalize_name
 
 from pipzap.core.dependencies import Dependency, DepKeyT, ProjectDependencies
 from pipzap.core.source_format import SourceFormat
@@ -131,40 +132,28 @@ class DependenciesParser:
     ) -> Tuple[Dict[DepKeyT, List[DepKeyT]], Dict[str, Set[str]]]:
         """Parse the resolved dependency graph from uv.lock and collect indirect markers."""
         graph: Dict[DepKeyT, List[DepKeyT]] = {}
-        direct_map = {dep.key: dep for dep in deps}
         indirect_markers_map: Dict[str, Set[str]] = {}
 
         for package in lock.get("package", []):
-            name = package["name"].lower()
-            package_deps = package.get("dependencies", [])
+            name = canonicalize_name(package["name"])
+            key: DepKeyT = (name, frozenset(), frozenset())
+            edges: List[DepKeyT] = []
+            for entry in package.get("dependencies", []):
+                child = canonicalize_name(entry["name"])
+                if entry.get("marker"):
+                    indirect_markers_map.setdefault(child, set()).add(entry["marker"])
+                else:
+                    edges.append((child, frozenset(), frozenset()))
 
-            for dep_entry in package_deps:
-                dep_name = dep_entry["name"].lower()
-                marker = dep_entry.get("marker")
-
-                if not marker:
-                    continue
-
-                if dep_name not in indirect_markers_map:
-                    indirect_markers_map[dep_name] = set()
-                indirect_markers_map[dep_name].add(marker)
-
-            for d_name, groups, extras in direct_map:
-                if d_name != name:
-                    continue
-                key = (name, groups, extras)
-                graph[key] = [(dep["name"].lower(), frozenset(), frozenset()) for dep in package_deps]
-
-        for package in lock.get("package", []):
-            name = package["name"].lower()
-            key = (name, frozenset(), frozenset())
+            # Multiple lock entries can cover disjoint environments. Only shared edges are guaranteed.
             if key in graph:
-                continue
+                edges = [edge for edge in edges if edge in graph[key]]
+            graph[key] = edges
 
-            graph[key] = [
-                (dep["name"].lower(), frozenset(), frozenset())  #
-                for dep in package.get("dependencies", [])
-            ]
+        for dep in deps:
+            base_key: DepKeyT = (dep.key[0], frozenset(), frozenset())
+            if base_key in graph:
+                graph[dep.key] = graph[base_key]
 
         return graph, indirect_markers_map
 
@@ -172,17 +161,19 @@ class DependenciesParser:
     def _set_indirect_markers(deps: List[Dependency], indirect_markers_map: Dict[str, Set[str]]) -> None:
         """Set indirect markers on direct dependencies."""
         for dep in deps:
-            if dep.name.lower() not in indirect_markers_map:
+            if canonicalize_name(dep.name) not in indirect_markers_map:
                 continue
 
-            dep.indirect_markers = frozenset(indirect_markers_map[dep.name.lower()])
+            dep.indirect_markers = frozenset(indirect_markers_map[canonicalize_name(dep.name)])
 
     @staticmethod
     def _set_pinned_version(lock: Dict[str, Any], deps: List[Dependency]) -> None:
         """Fills the pinned versions of the dependencies from `uv.lock`."""
-        versions = {package["name"]: package.get("version") for package in lock["package"]}
+        versions: Dict[str, Optional[str]] = {
+            canonicalize_name(package["name"]): package.get("version") for package in lock["package"]
+        }
         for dep in deps:
-            dep.pinned_version = version = versions.get(dep.name)
+            dep.pinned_version = version = versions.get(dep.key[0])
 
             if not version:
                 logger.warning(f"Unable to determine a pinned version of {dep.name}")

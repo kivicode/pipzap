@@ -1,6 +1,12 @@
-from loguru import logger
+from collections import defaultdict
+from copy import copy
+from typing import Dict, List
+
+from packaging.markers import Marker
+from packaging.utils import canonicalize_name
 
 from pipzap import __uv_version__, __version__
+from pipzap.core.dependencies import Dependency
 from pipzap.formatting.base import DependenciesFormatter
 from pipzap.utils.requirement_string import parse_requirement_string
 
@@ -25,7 +31,9 @@ class RequirementsTXTFormatter(DependenciesFormatter):
             *[line for line in requirements_txt.strip().splitlines() if not line.startswith("#")],
         ]
 
-        direct_deps = {dep.name: dep for dep in self.dependencies.direct}
+        direct_deps: Dict[str, List[Dependency]] = defaultdict(list)
+        for dep in self.dependencies.direct:
+            direct_deps[dep.key[0]].append(dep)
 
         filtered_lines = []
         for line in lines:
@@ -38,22 +46,26 @@ class RequirementsTXTFormatter(DependenciesFormatter):
                 filtered_lines.append(line)
                 continue
 
-            try:
-                req = parse_requirement_string(line.split(";")[0].split("#")[0].strip())
-            except ValueError as err:
-                logger.error(
-                    f"Unable to parse '{line}' as a requirement. Skipping. \nError: {err}"
-                    "This is likely a bug, please report it."
-                )
+            req = parse_requirement_string(line)
+            name = canonicalize_name(req.name)
+            if name not in direct_deps:
                 continue
 
-            if req.name not in direct_deps:
-                continue
-
-            comment = f"  # pinned: {direct_deps[req.name].pinned_version or 'none'}"
-            if "==" in str(req.specifier):
-                comment = ""
-
-            filtered_lines.append(line + comment)
+            # uv exports flattened pins, so restore the features requested by each declaration.
+            variants = set()
+            for dep in direct_deps[name]:
+                variant = copy(req)
+                variant.extras = req.extras.union(dep.required_extras)
+                if dep.marker and str(req.marker) != dep.marker:
+                    variant.marker = Marker(
+                        f"({req.marker}) and ({dep.marker})" if req.marker else dep.marker
+                    )
+                rendered = str(variant)
+                if rendered in variants:
+                    continue
+                variants.add(rendered)
+                if "==" not in str(req.specifier):
+                    rendered += f"  # pinned: {dep.pinned_version or 'none'}"
+                filtered_lines.append(rendered)
 
         return "\n".join(filtered_lines) + "\n"
