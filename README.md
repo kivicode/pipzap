@@ -26,7 +26,7 @@ base dependencies).
 ```yaml
 repos:
   - repo: https://github.com/kivicode/pipzap
-    rev: v0.5.0  # use the release that contains the hooks
+    rev: v0.6.0  # Must be >= 0.6.0
     hooks:
       - id: pipzap-check              # fails if something is redundant, changes nothing
         args: [--ignore, torch, opencv-python]

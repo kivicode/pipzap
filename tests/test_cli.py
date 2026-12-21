@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from pipzap.cli import PipZapCLI
@@ -46,3 +48,32 @@ def test_cli_error_exit_code(tmp_path, cli_args):
     args = cli_args(file=tmp_path / "does-not-exist.toml")
 
     assert PipZapCLI().run(args=args) == 2
+
+
+@pytest.mark.parametrize("last", ["sub/pyproject.toml", "requirements.txt", "pyproject.toml"])
+def test_cli_ignore_does_not_swallow_the_file(cli_args, last):
+    """`--ignore pytest FILE` is parsed by argparse as two ignored names and no file."""
+    args = cli_args(file=None, ignore=["pytest", last])
+
+    PipZapCLI._rescue_file_from_ignore(args)
+
+    assert args.file == Path(last)
+    assert args.ignore == ["pytest"]
+
+
+def test_cli_ignore_only_package_names_are_kept(cli_args):
+    args = cli_args(file=None, ignore=["pytest", "coverage"])
+
+    PipZapCLI._rescue_file_from_ignore(args)
+
+    assert args.file is None
+    assert args.ignore == ["pytest", "coverage"]
+
+
+@pytest.mark.parametrize("configured", ['"torch"', "[1, 2]"])
+def test_cli_ignore_config_must_be_a_list_of_strings(tmp_path, cli_args, configured):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(f'[project]\nname = "x"\n\n[tool.pipzap]\nignore = {configured}\n')
+
+    with pytest.raises(ValueError, match="must be a list of strings"):
+        PipZapCLI._collect_ignored(cli_args(file=pyproject))

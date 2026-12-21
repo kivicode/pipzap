@@ -22,6 +22,8 @@ KNOWN_FORMATTERS: Dict[SourceFormat, Type[DependenciesFormatter]] = {
     SourceFormat.CONDA: CondaFormatter,
 }
 
+_FILE_SUFFIXES = {".toml", ".txt", ".yml", ".yaml", ".lock"}
+
 
 class PipZapCLI:
     def __init__(self) -> None:
@@ -49,6 +51,8 @@ class PipZapCLI:
 
         if args.version:
             return 0
+
+        self._rescue_file_from_ignore(args)
 
         if not args.file and Path("pyproject.toml").is_file():
             args.file = Path("pyproject.toml")  # lets pre-commit hooks run without any arguments
@@ -174,13 +178,30 @@ class PipZapCLI:
         return 1
 
     @staticmethod
+    def _rescue_file_from_ignore(args: argparse.Namespace) -> None:
+        """Gives the file back if `--ignore a b FILE` swallowed it (`nargs="+"` is greedy).
+
+        Without it, the file would be silently replaced by the `./pyproject.toml` fallback.
+        """
+        if args.file or not args.ignore:
+            return
+
+        last = args.ignore[-1]
+        if Path(last).is_file() or "/" in last or "\\" in last or Path(last).suffix in _FILE_SUFFIXES:
+            args.file = Path(args.ignore.pop())
+            args.ignore = args.ignore or None
+
+    @staticmethod
     def _collect_ignored(args: argparse.Namespace) -> List[str]:
         """Merges `--ignore` with `[tool.pipzap] ignore = [...]` from the pyproject.toml being processed."""
         ignore = list(args.ignore or [])
 
         if args.file and Path(args.file).name == "pyproject.toml" and Path(args.file).is_file():
             configured = read_toml(Path(args.file)).get("tool", {}).get("pipzap", {}).get("ignore", [])
-            ignore.extend(str(name) for name in configured)
+            if not isinstance(configured, list) or not all(isinstance(name, str) for name in configured):
+                raise ValueError("[tool.pipzap].ignore must be a list of strings")
+
+            ignore.extend(configured)
 
         return ignore
 

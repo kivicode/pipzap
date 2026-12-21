@@ -122,8 +122,11 @@ class DependencyPruner:
         """Identifies redundant direct dependencies, preserving those with direct or indirect markers.
 
         A dependency declared in an extra / dependency group is only redundant if the dependency that
-        brings it in is installed whenever it is: i.e. it lives in the same extra / group, or in the
-        base `[project.dependencies]`. A base dependency is never made redundant by an extra / group one.
+        brings it in is installed whenever it is: i.e. it lives in the same extra / group, or (extras only,
+        as groups can be synced without the base deps) in the base `[project.dependencies]`. A base dependency
+        is never made redundant by an extra / group one, nor by one with an environment marker.
+        A dependency requesting extras (`pkg[extra]`) is never made redundant, since the transitive edges
+        don't tell whether they bring those extras in.
         """
         redundant = set()
         keep = [name.lower() for name in keep]
@@ -131,6 +134,9 @@ class DependencyPruner:
         for dep in dependencies.direct:
             if dep.marker is not None or dep.indirect_markers or dep.name.lower() in keep:
                 continue
+
+            if dep.required_extras:
+                continue  # `pydantic` being installed transitively does not mean `pydantic[email]` is
 
             for other_dep in dependencies.direct:
                 if other_dep is dep or other_dep.name.lower() == dep.name.lower():
@@ -155,10 +161,20 @@ class DependencyPruner:
     @staticmethod
     def _installed_whenever(other: Dependency, dep: Dependency) -> bool:
         """Checks that `other` is installed in every environment where `dep` is."""
-        if not other.groups and not other.extras:
-            return True  # base dependencies are always installed
+        if other.marker is not None:
+            return False  # e.g. `pytest-cov; sys_platform == 'win32'` says nothing about other platforms
 
-        return other.groups == dep.groups and other.extras == dep.extras
+        if dep.groups:
+            # Groups can be synced on their own (`uv sync --only-group`), without the base dependencies.
+            return other.groups == dep.groups
+
+        if other.groups:
+            return False
+
+        if dep.extras:
+            return not other.extras or other.extras == dep.extras  # extras are installed on top of the base
+
+        return not other.extras  # a base dependency can only be covered by another base one
 
     @classmethod
     def _is_in_transitive(cls, root: DepKeyT, target: DepKeyT, graph: Dict[DepKeyT, List[DepKeyT]]) -> bool:

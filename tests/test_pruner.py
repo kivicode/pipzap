@@ -207,3 +207,31 @@ def test_ignore_keeps_listed_packages_in_an_extra():
     pruned = DependencyPruner.prune(project, ["PyTest"])
 
     assert sorted(d.name for d in pruned.direct) == ["pytest", "pytest-cov"]
+
+
+def test_conditional_dependency_does_not_prune_unconditional_one():
+    """A windows-only `pytest-cov` must not remove the unconditional `pytest` of the same extra."""
+    cov = Dependency(name="pytest-cov", extras=frozenset(["dev"]), marker="sys_platform == 'win32'")
+    direct = [cov, _dep("pytest", extras=["dev"])]
+    project = _graph_with_direct_keys(direct, {"pytest-cov": ["pytest"], "pytest": []})
+
+    assert sorted(d.name for d in DependencyPruner.prune(project).direct) == ["pytest", "pytest-cov"]
+
+
+def test_base_dependency_does_not_prune_dependency_group_one():
+    """`uv sync --only-group test` skips the base dependencies, so `urllib3` has to stay in the group."""
+    direct = [_dep("requests"), _dep("pytest", groups=["test"]), _dep("urllib3", groups=["test"])]
+    project = _graph_with_direct_keys(direct, {"requests": ["urllib3"], "pytest": [], "urllib3": []})
+
+    assert sorted(d.name for d in DependencyPruner.prune(project).direct) == ["pytest", "requests", "urllib3"]
+
+
+def test_dependency_with_required_extras_is_never_pruned():
+    """A transitive `pydantic` does not provide `pydantic[email]`."""
+    direct = [
+        _dep("fastapi"),
+        Dependency(name="pydantic", required_extras=frozenset(["email"])),
+    ]
+    project = _graph_with_direct_keys(direct, {"fastapi": ["pydantic"], "pydantic": []})
+
+    assert sorted(d.name for d in DependencyPruner.prune(project).direct) == ["fastapi", "pydantic"]
