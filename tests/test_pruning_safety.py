@@ -58,6 +58,40 @@ def test_keep_normalizes_and_accumulates():
     assert DependencyPruner.prune(project, args.ignore).direct == project.direct
 
 
+def test_relock_restores_changed_pin_without_losing_other_removals(monkeypatch):
+    project = parse(
+        ["parent", "pin==1", "other"],
+        [{"name": "parent", "dependencies": [{"name": "pin"}, {"name": "other"}]}],
+    )
+    project.source_format = SourceFormat.REQS
+    with Workspace(None) as ws:
+        path = ws.base / "pyproject.toml"
+        lock = ws.base / "uv.lock"
+        path.write_text(tomlkit.dumps(project.uv_pyproject_source))
+        lock.write_text(
+            'package = [{name="parent"}, {name="pin",version="1",dependencies=[{name="leaf"}]}, '
+            '{name="other",version="1"}, {name="leaf"}]'
+        )
+        before = path.read_bytes(), lock.read_bytes()
+        attempts = []
+
+        def resolve(cmd, marker):
+            deps = tomlkit.loads(path.read_text())["project"]["dependencies"]
+            attempts.append(list(deps))
+            if "pin==1" in deps:
+                lock.write_bytes(before[1])
+            else:
+                lock.write_text(
+                    'package = [{name="parent"}, {name="pin",version="2"}, {name="other",version="2"}]'
+                )
+
+        monkeypatch.setattr(ws, "run", resolve)
+        result = DependencyPruner.prune(project, workspace=ws)
+        assert attempts == [["parent"], ["parent", "pin==1"]]
+        assert result.direct == project.direct[:2]
+        assert (path.read_bytes(), lock.read_bytes()) == before
+
+
 def test_distinct_declarations_keep_order():
     requirements = [
         "Some_Pkg<2; python_version < '3.10'",

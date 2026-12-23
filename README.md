@@ -35,7 +35,7 @@ repos:
 | Flag | Meaning |
 |---|---|
 | `--ignore PKG [PKG ...]` (`-i`, alias `--keep`/`-k`; repeatable) | Never prune these packages. Also read from `[tool.pipzap] ignore = ["torch"]` in `pyproject.toml` |
-| `--dry-run` | Write nothing, print the redundant dependencies. Exit code `1` if there are any, `0` if not, `2` on errors |
+| `--dry-run` | Leave project files untouched, even with `--no-isolation`. Report redundant dependencies and any discovery exclusions. Exit code `1` if there are any, `0` if not, `2` on errors |
 
 ```toml
 [tool.pipzap]
@@ -89,7 +89,8 @@ pipzap pyproject.toml -o pruned.toml -f poetry -v
 - Output format defaults to the input format unless specified with `-f/--format` (e.g., `-f requirements`).
 - Use `-d/--discover` to scan Python source files and keep only packages that are actually imported.
 - Repeat `--keep` to protect packages during pruning and discovery, e.g. `pipzap pyproject.toml --keep torch --keep my_package`. Names are matched using Python distribution name normalization.
-- Use `--preserve-all` to check the base install, each extra and each standalone group. PipZap keeps the original declarations if any scope loses an exported requirement, including a pinned version.
+- For `requirements.txt`, PipZap re-locks the candidate and checks for missing packages. If any disappear, it first restores changed constraints around the missing dependencies, then retries with all changed constraints if needed.
+- Use `--preserve-all` to check the base install, each extra and each standalone group. If an exported requirement or pinned version is still missing after verification, PipZap keeps the original declarations.
 
 ## Supported Formats
 

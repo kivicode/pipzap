@@ -5,8 +5,10 @@ from loguru import logger
 from packaging.utils import canonicalize_name
 
 from pipzap.core.dependencies import Dependency, DepKeyT, ProjectDependencies
+from pipzap.core.source_format import SourceFormat
 from pipzap.formatting.uv import UVFormatter
 from pipzap.parsing.workspace import Workspace
+from pipzap.utils.io import read_toml
 
 
 class DependencyPruner:
@@ -38,6 +40,8 @@ class DependencyPruner:
         )
 
         redundant = cls._find_redundant_deps(resolved_deps, keep or [])
+        if workspace and redundant and (preserve_all or resolved_deps.source_format == SourceFormat.REQS):
+            redundant = cls._verify_removals(resolved_deps, redundant, workspace, preserve_all)
         pruned = cls._filter_redundant(resolved_deps.direct, redundant)
 
         logger.info(f"Redundant: {', '.join(name for name, *_ in redundant or [('<empty>', '')])}")
@@ -46,17 +50,15 @@ class DependencyPruner:
             f"redundant dependencies, kept {len(pruned)}"
         )
 
-        candidate = replace(resolved_deps, direct=pruned)
-        if preserve_all and workspace and redundant and not cls._preserves_scopes(candidate, workspace):
-            logger.warning("Preserve-all: retaining original declarations to avoid losing dependencies")
-            return replace(resolved_deps, direct=list(resolved_deps.direct))
-        return candidate
+        return replace(resolved_deps, direct=pruned)
 
-    @staticmethod
-    def _preserves_scopes(candidate: ProjectDependencies, workspace: Workspace) -> bool:
-        project = candidate.uv_pyproject_source
+    @classmethod
+    def _verify_removals(
+        cls, original: ProjectDependencies, removals: Set[DepKeyT], workspace: Workspace, strict: bool
+    ) -> Set[DepKeyT]:
+        project = original.uv_pyproject_source
         if project is None:
-            raise ValueError("Preserve-all requires a parsed pyproject.toml")
+            raise ValueError("Re-locking requires a parsed pyproject.toml")
 
         scopes: List[Tuple[str, ...]] = [("--no-default-groups",)]
         for extra in project["project"].get("optional-dependencies", {}):
@@ -75,15 +77,51 @@ class DependencyPruner:
                 if line.strip() and not line.lstrip().startswith("#")
             }
 
-        original = {scope: export(scope) for scope in scopes}
         project_path = workspace.base / "pyproject.toml"
         lock_path = workspace.base / "uv.lock"
+
+        def versions(packages: list) -> Dict[str, Set[str]]:
+            result: Dict[str, Set[str]] = {}
+            for package in packages:
+                result.setdefault(canonicalize_name(package["name"]), set()).add(package.get("version", ""))
+            return result
+
         source, lock = project_path.read_bytes(), lock_path.read_bytes()
+        packages = read_toml(lock_path).get("package", [])
+        baseline = versions(packages)
+        exports = {scope: export(scope) for scope in scopes} if strict else {}
         try:
-            project_path.write_text(UVFormatter(workspace, candidate).format())
-            lock_path.unlink()
-            workspace.run(["uv", "lock"], "preserve-all re-lock")
-            return all(requirements <= export(scope) for scope, requirements in original.items())
+            # Dropping a pin can upgrade an indirect dependency and change its entire dependency tree.
+            for attempt in range(3):
+                candidate = replace(original, direct=cls._filter_redundant(original.direct, removals))
+                project_path.write_text(UVFormatter(workspace, candidate).format())
+                lock_path.unlink()
+                workspace.run(["uv", "lock"], "pruning verification")
+                current = versions(read_toml(lock_path).get("package", []))
+                if baseline.keys() <= current.keys() and all(
+                    requirements <= export(scope) for scope, requirements in exports.items()
+                ):
+                    return removals
+
+                changed = {key[0] for key in removals if current.get(key[0]) != baseline.get(key[0])}
+                if not changed or attempt == 2:
+                    break
+                if attempt == 0 and not strict:
+                    # First restore only constraints near the missing edges. Every retry must pass verification.
+                    missing = baseline.keys() - current.keys()
+                    nearby = set(missing)
+                    for package in packages:
+                        children = {canonicalize_name(d["name"]) for d in package.get("dependencies", [])}
+                        if children & missing:
+                            nearby.add(canonicalize_name(package["name"]))
+                            nearby.update(children)
+                    changed = (changed & nearby) or changed
+
+                removals = {key for key in removals if key[0] not in changed}
+                if not removals:
+                    break
+            logger.warning("Retaining original declarations to avoid losing dependencies")
+            return set()
         finally:
             # Other formatters may export the original resolution after validation.
             project_path.write_bytes(source)
