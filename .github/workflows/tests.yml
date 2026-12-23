@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   tests:
@@ -36,9 +36,6 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      - name: Create badges directory
-        run: mkdir -p .badges
-
       - name: Run tests
         run: uv run pytest --cov=pipzap --cov-report=xml -n auto
 
@@ -46,17 +43,13 @@ jobs:
         # coverage-badge 1.1.2 imports pkg_resources from setuptools.
         run: >-
           uv run --no-project --with setuptools==79.0.1 --with coverage-badge==1.1.2
-          coverage-badge -f -o .badges/coverage.svg
-      
-      - name: Commit coverage badge
-        if: github.event_name == 'push'
-        uses: stefanzweifel/git-auto-commit-action@v4
+          coverage-badge -f -o coverage.svg
+
+      - name: Upload coverage report and badge
+        uses: actions/upload-artifact@v4
         with:
-          commit_message: "Update coverage badge"
-          commit_options: "--no-verify"
-          file_pattern: ".badges/coverage.svg"
-          branch: ${{ github.ref_name }}
-          skip_dirty_check: false 
-          skip_fetch: false 
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: coverage
+          path: |
+            coverage.svg
+            coverage.xml
+          if-no-files-found: error
