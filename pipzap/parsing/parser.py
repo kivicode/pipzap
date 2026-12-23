@@ -1,3 +1,4 @@
+import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import tomlkit
@@ -10,6 +11,10 @@ from pipzap.exceptions import ParsingError
 from pipzap.parsing.workspace import Workspace
 from pipzap.utils.io import read_toml
 from pipzap.utils.requirement_string import parse_requirement_string
+
+
+_EXTRA_ONLY_MARKER = re.compile(r"^\s*extra\s*==\s*'[^']+'(\s+or\s+extra\s*==\s*'[^']+')*\s*$")
+"""A marker that merely says "this edge is the project's own optional-dependency declaration"."""
 
 
 class DependenciesParser:
@@ -137,12 +142,19 @@ class DependenciesParser:
         for package in lock.get("package", []):
             name = package["name"].lower()
             package_deps = package.get("dependencies", [])
+            source = package.get("source", {})
+            is_local_project = "editable" in source or "virtual" in source
 
             for dep_entry in package_deps:
                 dep_name = dep_entry["name"].lower()
                 marker = dep_entry.get("marker")
 
                 if not marker:
+                    continue
+
+                # The project's own extras are listed in uv.lock as `marker = "extra == 'dev'"` edges.
+                # That is how the dependency is declared, not a condition on how it is brought in.
+                if is_local_project and _EXTRA_ONLY_MARKER.match(marker):
                     continue
 
                 if dep_name not in indirect_markers_map:

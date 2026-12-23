@@ -1,0 +1,20 @@
+- id: pipzap-check
+  name: pipzap (check for redundant dependencies)
+  description: >-
+    Fails if pyproject.toml declares direct dependencies that are already installed transitively
+    by other declared dependencies (including extras and dependency groups). Changes nothing.
+    Skip packages with `args: [--ignore, torch]` or `[tool.pipzap] ignore = [...]`.
+  entry: pipzap --dry-run
+  language: python
+  files: ^(pyproject\.toml|uv\.lock)$
+  pass_filenames: false
+
+- id: pipzap
+  name: pipzap (remove redundant dependencies)
+  description: >-
+    Removes direct dependencies of pyproject.toml that are already installed transitively.
+    Rewrites pyproject.toml in place, so the commit fails once and the changes need to be re-staged.
+  entry: pipzap -o pyproject.toml --override
+  language: python
+  files: ^(pyproject\.toml|uv\.lock)$
+  pass_filenames: false

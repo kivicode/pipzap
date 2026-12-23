@@ -132,3 +132,118 @@ def test_invalid_python_version_specifications(make_pyproject):
 
         with pytest.raises(Exception):
             converter.convert_to_uv(ws)
+
+
+def _dep(name, extras=(), groups=()):
+    return Dependency(name=name, extras=frozenset(extras), groups=frozenset(groups))
+
+
+def _scoped_project(direct, graph):
+    return ProjectDependencies(
+        direct=direct,
+        graph={
+            (k, frozenset(), frozenset()): [(v, frozenset(), frozenset()) for v in vs]
+            for k, vs in graph.items()
+        },
+        source_format=SourceFormat.UV,
+        py_version="3.8",
+    )
+
+
+def _graph_with_direct_keys(direct, graph):
+    project = _scoped_project(direct, graph)
+    for dep in direct:  # the parser also registers the edges under the scoped key of every direct dep
+        project.graph[dep.key] = project.graph[(dep.name.lower(), frozenset(), frozenset())]
+    return project
+
+
+def test_prune_within_an_extra():
+    """pytest and coverage are installed by pytest-cov: all three live in the same extra."""
+    direct = [_dep(n, extras=["dev"]) for n in ["pytest-cov", "pytest", "coverage", "mypy"]]
+    project = _graph_with_direct_keys(
+        direct, {"pytest-cov": ["pytest", "coverage"], "pytest": [], "coverage": [], "mypy": []}
+    )
+
+    pruned = DependencyPruner.prune(project)
+
+    assert sorted(d.name for d in pruned.direct) == ["mypy", "pytest-cov"]
+
+
+def test_prune_within_a_dependency_group():
+    direct = [_dep(n, groups=["test"]) for n in ["pytest-cov", "pytest"]]
+    project = _graph_with_direct_keys(direct, {"pytest-cov": ["pytest"], "pytest": []})
+
+    assert [d.name for d in DependencyPruner.prune(project).direct] == ["pytest-cov"]
+
+
+def test_base_dependency_made_redundant_by_extra_is_kept():
+    """`requests` in the base deps must stay even if an extra's package also brings it in."""
+    direct = [_dep("requests"), _dep("some-plugin", extras=["dev"])]
+    project = _graph_with_direct_keys(direct, {"requests": [], "some-plugin": ["requests"]})
+
+    assert sorted(d.name for d in DependencyPruner.prune(project).direct) == ["requests", "some-plugin"]
+
+
+def test_extra_dependency_made_redundant_by_base_is_pruned():
+    direct = [_dep("pytest-cov"), _dep("pytest", extras=["dev"])]
+    project = _graph_with_direct_keys(direct, {"pytest-cov": ["pytest"], "pytest": []})
+
+    assert [d.name for d in DependencyPruner.prune(project).direct] == ["pytest-cov"]
+
+
+def test_different_extras_do_not_prune_each_other():
+    direct = [_dep("pytest-cov", extras=["test"]), _dep("pytest", extras=["dev"])]
+    project = _graph_with_direct_keys(direct, {"pytest-cov": ["pytest"], "pytest": []})
+
+    assert sorted(d.name for d in DependencyPruner.prune(project).direct) == ["pytest", "pytest-cov"]
+
+
+def test_ignore_keeps_listed_packages_in_an_extra():
+    direct = [_dep(n, extras=["dev"]) for n in ["pytest-cov", "pytest", "coverage"]]
+    project = _graph_with_direct_keys(
+        direct, {"pytest-cov": ["pytest", "coverage"], "pytest": [], "coverage": []}
+    )
+
+    pruned = DependencyPruner.prune(project, ["PyTest"])
+
+    assert sorted(d.name for d in pruned.direct) == ["pytest", "pytest-cov"]
+
+
+def test_conditional_dependency_does_not_prune_unconditional_one():
+    """A windows-only `pytest-cov` must not remove the unconditional `pytest` of the same extra."""
+    cov = Dependency(name="pytest-cov", extras=frozenset(["dev"]), marker="sys_platform == 'win32'")
+    direct = [cov, _dep("pytest", extras=["dev"])]
+    project = _graph_with_direct_keys(direct, {"pytest-cov": ["pytest"], "pytest": []})
+
+    assert sorted(d.name for d in DependencyPruner.prune(project).direct) == ["pytest", "pytest-cov"]
+
+
+def test_base_dependency_does_not_prune_dependency_group_one():
+    """`uv sync --only-group test` skips the base dependencies, so `urllib3` has to stay in the group."""
+    direct = [_dep("requests"), _dep("pytest", groups=["test"]), _dep("urllib3", groups=["test"])]
+    project = _graph_with_direct_keys(direct, {"requests": ["urllib3"], "pytest": [], "urllib3": []})
+
+    assert sorted(d.name for d in DependencyPruner.prune(project).direct) == ["pytest", "requests", "urllib3"]
+
+
+def test_dependency_with_required_extras_is_never_pruned():
+    """A transitive `pydantic` does not provide `pydantic[email]`."""
+    direct = [
+        _dep("fastapi"),
+        Dependency(name="pydantic", required_extras=frozenset(["email"])),
+    ]
+    project = _graph_with_direct_keys(direct, {"fastapi": ["pydantic"], "pydantic": []})
+
+    assert sorted(d.name for d in DependencyPruner.prune(project).direct) == ["fastapi", "pydantic"]
+
+
+def test_all_declarations_of_a_key_are_protected_if_one_requests_extras():
+    """`["pydantic[email]", "pydantic"]` in one extra share a key: neither may be pruned."""
+    direct = [
+        _dep("fastapi", extras=["api"]),
+        Dependency(name="pydantic", extras=frozenset(["api"]), required_extras=frozenset(["email"])),
+        _dep("pydantic", extras=["api"]),
+    ]
+    project = _graph_with_direct_keys(direct, {"fastapi": ["pydantic"], "pydantic": []})
+
+    assert sorted(d.name for d in DependencyPruner.prune(project).direct) == ["fastapi", "pydantic", "pydantic"]
