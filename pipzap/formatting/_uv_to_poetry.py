@@ -1,5 +1,5 @@
 from copy import deepcopy
-from typing import Any, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 import tomlkit
@@ -21,7 +21,7 @@ class UVToPoetryConverter:
 
     def __init__(self, uv_doc: dict):
         self.uv_doc = uv_doc
-        self.poetry_doc = tomlkit.document()
+        self.poetry_doc: Dict[str, Any] = tomlkit.document()
 
     def convert(self) -> dict:
         self.uv_doc = deepcopy(self.uv_doc)
@@ -35,7 +35,7 @@ class UVToPoetryConverter:
         self._handle_package_indices()
         self._copy_other_tool_configs()
 
-        return cast(dict, self.poetry_doc)
+        return self.poetry_doc
 
     def _handle_project_table(self) -> None:
         """Copies the [project] table, excluding dependencies which are handled separately."""
@@ -57,13 +57,13 @@ class UVToPoetryConverter:
         uv_sources = self.uv_doc.get("tool", {}).get("uv", {}).get("sources", [])
         return {source["name"]: {k: v for k, v in source.items() if k != "name"} for source in uv_sources}
 
-    def _handle_url_dependency(self, req: Requirement, dep: dict) -> None:
+    def _handle_url_dependency(self, url: str, dep: dict) -> None:
         """Handles URL-based dependencies (git, file, etc.)."""
-        if req.url.startswith("file://") or not req.url.startswith("git+"):
-            dep["url"] = req.url
+        if not url.startswith("git+"):
+            dep["url"] = url
             return
 
-        git_url = remove_prefix(req.url, "git+")
+        git_url = remove_prefix(url, "git+")
         parsed = urlparse(git_url)
 
         if "@" not in parsed.path:
@@ -121,7 +121,7 @@ class UVToPoetryConverter:
         dep: Dict[str, Union[str, List[str]]] = {}
 
         if req.url:
-            self._handle_url_dependency(req, dep)
+            self._handle_url_dependency(req.url, dep)
         else:
             source_dep = self._handle_versioned_dependency(req, sources, dep)
             if source_dep:
@@ -200,7 +200,7 @@ class UVToPoetryConverter:
 
     def _handle_package_indices(self) -> None:
         """Converts uv's package indices to Poetry's [tool.poetry.source]."""
-        uv_tool = self.uv_doc["tool"]["uv"]
+        uv_tool = self.uv_doc.get("tool", {}).get("uv", {})
         if not uv_tool:
             return
 

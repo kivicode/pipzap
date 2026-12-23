@@ -45,7 +45,8 @@ class PipZapCLI:
 
         try:
             with ExitStack() as stack:
-                return self._process(args, stack)
+                status = self._process(args, stack)
+            return status
         except Exception as err:
             if args.verbose:
                 logger.exception(err)

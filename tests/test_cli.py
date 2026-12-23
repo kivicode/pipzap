@@ -23,16 +23,27 @@ def test_cli_output_exists_error(dummy_pyproject, tmp_path, cli_args):
         cli.run(do_raise=True, args=args)
 
 
-def test_cli_dry_run_exit_codes(tmp_path, cli_args, monkeypatch):
-    """--dry-run exits 1 when something would be pruned, 0 when not, and never writes the output."""
-    from pipzap.core.dependencies import Dependency
-
+@pytest.mark.parametrize("ignore, expected", [([], 1), (["-i", "urllib3"], 0)])
+def test_cli_dry_run_exit_codes(tmp_path, monkeypatch, ignore, expected):
+    monkeypatch.chdir(tmp_path)
+    project = tmp_path / "pyproject.toml"
+    project.write_text(
+        '[project]\nname="sample"\nversion="1"\nrequires-python=">=3.10"\n'
+        '[project.optional-dependencies]\napi=["requests==2.32.3", "urllib3"]\n'
+    )
+    project.chmod(0o600)
+    lock = tmp_path / "uv.lock"
+    lock.write_text("existing lock")
+    output = tmp_path / "output.toml"
+    output.write_text("existing output")
+    files = [project, lock, output]
+    before = [(p.read_bytes(), p.stat().st_ino, p.stat().st_mode, p.stat().st_mtime_ns) for p in files]
     cli = PipZapCLI()
-    redundant = Dependency(name="pytest", extras=frozenset(["dev"]))
-    kept = Dependency(name="pytest-cov", extras=frozenset(["dev"]))
-
-    assert cli._report_dry_run([kept, redundant], [kept]) == 1
-    assert cli._report_dry_run([kept], [kept]) == 0
+    args = cli.parser.parse_args(["--dry-run", "--no-isolation", "-o", str(output), *ignore])
+    assert cli.run(do_raise=True, args=args) == expected
+    assert [
+        (p.read_bytes(), p.stat().st_ino, p.stat().st_mode, p.stat().st_mtime_ns) for p in files
+    ] == before
 
 
 def test_cli_ignore_merges_flag_and_pyproject_config(tmp_path, cli_args):
