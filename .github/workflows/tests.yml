@@ -48,12 +48,13 @@ jobs:
           output: .badges/coverage.svg
       
       - name: Commit coverage badge
+        if: github.event_name == 'push'
         uses: stefanzweifel/git-auto-commit-action@v4
         with:
           commit_message: "Update coverage badge"
           commit_options: "--no-verify"
           file_pattern: ".badges/coverage.svg"
-          branch: ${{ github.head_ref }}
+          branch: ${{ github.ref_name }}
           skip_dirty_check: false 
           skip_fetch: false 
         env:
