@@ -1,6 +1,7 @@
 from io import StringIO
-from typing import Set
+from typing import Dict, FrozenSet, Optional, Set, Tuple
 
+from packaging.utils import canonicalize_name
 from ruamel.yaml import YAML
 
 from pipzap.core.dependencies import DepKeyT
@@ -42,7 +43,7 @@ class CondaFormatter(DependenciesFormatter):
         """
 
         filtered = []
-        seen_names = set()
+        positions: Dict[Tuple[str, FrozenSet[str], str, Optional[str]], int] = {}
 
         for req_str in pip_deps:
             # Skip non-string entries (like -r references) or flag-style entries
@@ -51,7 +52,8 @@ class CondaFormatter(DependenciesFormatter):
                 continue
 
             try:
-                name = parse_requirement_string(req_str).name.lower()
+                req = parse_requirement_string(req_str)
+                name = canonicalize_name(req.name)
             except Exception:
                 # Keep unparseable entries
                 filtered.append(req_str)
@@ -59,11 +61,17 @@ class CondaFormatter(DependenciesFormatter):
 
             key: DepKeyT = (name, frozenset(), frozenset())
 
-            if name in seen_names:
+            if key not in keep_keys:
                 continue
 
-            if key in keep_keys:
-                seen_names.add(name)
+            identity = (name, frozenset(req.extras), str(req.marker), req.url)
+            if identity in positions:
+                index = positions[identity]
+                previous = parse_requirement_string(filtered[index])
+                previous.specifier &= req.specifier
+                filtered[index] = str(previous)
+            else:
+                positions[identity] = len(filtered)
                 filtered.append(req_str)
 
         return filtered

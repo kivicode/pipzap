@@ -1,9 +1,12 @@
 import argparse
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Dict, List, Optional, Set, Type
 
 from loguru import logger
+from packaging.utils import canonicalize_name
 
 from pipzap import __uv_version__ as uv_version
 from pipzap import __version__ as zap_version
@@ -40,6 +43,20 @@ class PipZapCLI:
         """
         args = args or self.parser.parse_args()
 
+        try:
+            with ExitStack() as stack:
+                status = self._process(args, stack)
+            return status
+        except Exception as err:
+            if args.verbose:
+                logger.exception(err)
+            else:
+                logger.error(err)
+            if do_raise:
+                raise
+            return 2
+
+    def _process(self, args: argparse.Namespace, stack: ExitStack) -> int:
         if not args.verbose:
             logger.remove()
             logger.add(sys.stderr, format="<level>• {message}</level>", level="INFO")
@@ -74,104 +91,101 @@ class PipZapCLI:
         if args.format is not None:
             args.format = SourceFormat(args.format)
 
-        try:
-            if args.output and args.output.is_file() and not args.override:
-                raise ValueError(
-                    f"Output file {args.output} already exists. Specify --override to allow overriding",
-                )
+        if not args.dry_run and args.output and args.output.is_file() and not args.override:
+            raise ValueError(
+                f"Output file {args.output} already exists. Specify --override to allow overriding",
+            )
 
-            discovered_packages: Optional[Set[str]] = None
-            if args.discover:
-                if not scan_path:
-                    raise ValueError("Discovery mode requires a valid scan path")
+        discovered_packages: Optional[Set[str]] = None
+        if args.discover:
+            if not scan_path:
+                raise ValueError("Discovery mode requires a valid scan path")
 
-                discovered_packages = discover_dependencies(scan_path)
+            discovered_packages = {canonicalize_name(name) for name in discover_dependencies(scan_path)}
 
-                if args.file is None:
-                    temp_reqs_path = scan_path / "requirements-discovered.txt"
-                    temp_reqs_path.write_text("\n".join(sorted(discovered_packages)))
-                    args.file = temp_reqs_path
-                    logger.info("No source file found, using discovered packages only")
+            if args.file is None:
+                temp_reqs_path = Path(stack.enter_context(TemporaryDirectory())) / "requirements.txt"
+                temp_reqs_path.write_text("\n".join(sorted(discovered_packages)))
+                args.file = temp_reqs_path
+                logger.info("No source file found, using discovered packages only")
 
-            ignore = self._collect_ignored(args)
-            logger.success(f"Starting processing {args.file}")
+        ignore = self._collect_ignored(args)
+        logger.success(f"Starting processing {args.file}")
 
-            to_backup = [
-                BackupPath("uv.lock", keep=False),
-                BackupPath("requirements.txt", keep=True),
-                BackupPath("pyproject.toml", keep=True),
-            ]
+        to_backup = [
+            BackupPath("uv.lock", keep=False),
+            BackupPath("requirements.txt", keep=True),
+            BackupPath("pyproject.toml", keep=True),
+        ]
 
-            with Workspace(args.file, args.no_isolation, extra_backup=to_backup) as workspace:
-                logger.debug(f"Source data:\n{workspace.path.read_text()}")
+        with Workspace(
+            args.file, args.no_isolation and not args.dry_run, extra_backup=to_backup
+        ) as workspace:
+            logger.debug(f"Source data:\n{workspace.path.read_text()}")
 
-                source_format = ProjectConverter(args.python_version).convert_to_uv(workspace)
-                parsed = DependenciesParser.parse(workspace, source_format)
-                pruned = DependencyPruner.prune(
-                    parsed,
-                    ignore,
-                    preserve_all=args.preserve_all,
-                    workspace=workspace,
-                )
+            source_format = ProjectConverter(args.python_version).convert_to_uv(workspace)
+            parsed = DependenciesParser.parse(workspace, source_format)
+            pruned = DependencyPruner.prune(
+                parsed,
+                ignore,
+                preserve_all=args.preserve_all,
+                workspace=workspace,
+            )
 
-                if discovered_packages:
-                    original_count = len(pruned.direct)
-                    pruned.direct = [dep for dep in pruned.direct if dep.name.lower() in discovered_packages]
-                    filtered_count = original_count - len(pruned.direct)
+            unused = []
+            if discovered_packages:
+                retained = discovered_packages.union(canonicalize_name(name) for name in ignore)
+                unused = [dep for dep in pruned.direct if dep.key[0] not in retained]
+                pruned.direct = [dep for dep in pruned.direct if dep.key[0] in retained]
+                filtered_count = len(unused)
 
-                    if filtered_count > 0:
-                        if args.verbose:
-                            excluded = original_count - len(pruned.direct)
-                            logger.warning(f"Excluded {excluded} packages not found in source code")
-                        else:
-                            logger.info(f"Excluded {filtered_count} unused packages")
+                if filtered_count > 0:
+                    if args.verbose:
+                        logger.warning(f"Excluded {filtered_count} packages not found in source code")
+                    else:
+                        logger.info(f"Excluded {filtered_count} unused packages")
 
-                if args.dry_run:
-                    return self._report_dry_run(parsed.direct, pruned.direct)
+            if args.dry_run:
+                return self._report_dry_run(parsed.direct, pruned.direct, unused)
 
-                result = KNOWN_FORMATTERS[args.format or source_format](workspace, pruned).format()
+            result = KNOWN_FORMATTERS[args.format or source_format](workspace, pruned).format()
 
-            if not args.output:
-                logger.success("Result:")
-                print("\n" + result)
-                return 0
-
-            args.output.write_text(result)
-            logger.success(f"Results written to {args.output}")
-
-            if args.discover and scan_path:
-                temp_reqs_path = scan_path / "requirements-discovered.txt"
-                if temp_reqs_path.exists():
-                    temp_reqs_path.unlink()
-                    logger.debug("Cleaned up temporary requirements file")
-
+        if not args.output:
+            logger.success("Result:")
+            print("\n" + result)
             return 0
 
-        except Exception as err:
-            if args.verbose:
-                logger.exception(err)
-            else:
-                logger.error(err)
+        if args.output.is_file() and args.output.read_bytes() == result.encode("utf-8"):
+            logger.info(f"{args.output} is unchanged")
+            return 0
+        args.output.write_text(result, encoding="utf-8")
+        logger.success(f"Results written to {args.output}")
 
-            if do_raise:
-                raise err
-
-            return 2
+        return 0
 
     @staticmethod
-    def _report_dry_run(before: list, after: list) -> int:
+    def _report_dry_run(before: list, after: list, unused: Optional[list] = None) -> int:
         """Prints the dependencies that would be pruned. Returns 1 if there are any, 0 otherwise."""
-        kept = {dep.key for dep in after}
+        unused = unused or []
+        kept = {dep.key for dep in after + unused}
         redundant = [dep for dep in before if dep.key not in kept]
 
-        if not redundant:
+        if not redundant and not unused:
             logger.success("No redundant dependencies")
             return 0
 
-        logger.error(f"{len(redundant)} redundant direct dependencies (already installed transitively):")
-        for dep in redundant:
-            scope = [f"extra: {e}" for e in sorted(dep.extras)] + [f"group: {g}" for g in sorted(dep.groups)]
-            logger.error(f"  {dep.name}" + (f" [{', '.join(scope)}]" if scope else ""))
+        for removed, reason in (
+            (redundant, "redundant direct dependencies (already installed transitively)"),
+            (unused, "unused direct dependencies (not found by discovery)"),
+        ):
+            if not removed:
+                continue
+            logger.error(f"{len(removed)} {reason}:")
+            for dep in removed:
+                scope = [f"extra: {e}" for e in sorted(dep.extras)] + [
+                    f"group: {g}" for g in sorted(dep.groups)
+                ]
+                logger.error(f"  {dep.name}" + (f" [{', '.join(scope)}]" if scope else ""))
 
         return 1
 
@@ -267,5 +281,5 @@ class PipZapCLI:
         self.parser.add_argument(
             "--preserve-all",
             action="store_true",
-            help="Re-check and add back any dependencies that would be missing after pruning",
+            help="Keep original declarations if pruning loses requirements in any installation scope",
         )

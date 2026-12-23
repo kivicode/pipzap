@@ -42,7 +42,7 @@ def test_dependency_pruning(input_file):
         # TODO: Specify per-test python versions?
         source_format = ProjectConverter("3.10").convert_to_uv(workspace)
         parsed = DependenciesParser.parse(workspace, source_format)
-        pruned = DependencyPruner.prune(parsed)
+        pruned = DependencyPruner.prune(parsed, workspace=workspace)
         full_lock = read_toml(workspace.base / "uv.lock")
 
         output_path = workspace.base / "pruned" / "pyproject.toml"

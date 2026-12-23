@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
+from packaging.utils import canonicalize_name
+
 from pipzap.core.source_format import SourceFormat
 from pipzap.utils.pretty_string import format_project_dependencies
 
@@ -37,7 +39,7 @@ class Dependency:
 
     @property
     def key(self) -> DepKeyT:
-        return (self.name.lower(), frozenset(self.groups), frozenset(self.extras))
+        return (canonicalize_name(self.name), frozenset(self.groups), frozenset(self.extras))
 
 
 @dataclass

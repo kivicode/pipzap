@@ -19,9 +19,8 @@ Leveraging [uv](https://github.com/astral-sh/uv) for dependency resolution, PipZ
 ## Pre-commit and CI
 
 PipZap can check (or fix) a `pyproject.toml` on every commit. Redundant dependencies are found in
-`[project.dependencies]`, `[project.optional-dependencies]` and `[dependency-groups]` alike. A dependency in an
-extra / group is only pruned if the package bringing it in is installed whenever it is (same extra / group, or the
-base dependencies).
+`[project.dependencies]`, `[project.optional-dependencies]` and `[dependency-groups]` alike. An extra can rely on base dependencies or packages in the same extra. A group can only rely on packages
+in that group because `uv sync --only-group` skips the base dependencies.
 
 ```yaml
 repos:
@@ -36,7 +35,7 @@ repos:
 | Flag | Meaning |
 |---|---|
 | `--ignore PKG [PKG ...]` (`-i`, alias `--keep`/`-k`; repeatable) | Never prune these packages. Also read from `[tool.pipzap] ignore = ["torch"]` in `pyproject.toml` |
-| `--dry-run` | Write nothing, print the redundant dependencies. Exit code `1` if there are any, `0` if not, `2` on errors |
+| `--dry-run` | Leave project files untouched, even with `--no-isolation`. Report redundant dependencies and any discovery exclusions. Exit code `1` if there are any, `0` if not, `2` on errors |
 
 ```toml
 [tool.pipzap]
@@ -64,7 +63,7 @@ Moreover, even in well-maintained codebases, accidental over-specification creep
 - **Python Version Handling**: Extracts from `pyproject.toml` or accepts via CLI for `requirements.txt`.
 - **Isolated Resolution**: Resolves dependencies in a temporary, isolated environment to avoid impacting your project.
 - **Dependency Discovery**: Scan source files with `--discover` to find actually used packages.
-- **Preserve All Mode**: Use `--preserve-all` to ensure no transitive dependencies are lost after pruning.
+- **Preserve All Mode**: Use `--preserve-all` to verify the pruned dependency set in each installation scope.
 - **Verbose Logging**: Optional rich logging for detailed insights.
 
 ## Installation
@@ -89,7 +88,9 @@ pipzap pyproject.toml -o pruned.toml -f poetry -v
 - Python version is auto-detected from `pyproject.toml` when present.
 - Output format defaults to the input format unless specified with `-f/--format` (e.g., `-f requirements`).
 - Use `-d/--discover` to scan Python source files and keep only packages that are actually imported.
-- Use `--preserve-all` to re-verify the pruned output and add back any dependencies that would be missing.
+- Repeat `--keep` to protect packages during pruning and discovery, e.g. `pipzap pyproject.toml --keep torch --keep my_package`. Names are matched using Python distribution name normalization.
+- For `requirements.txt`, PipZap re-locks the candidate and checks for missing packages. If any disappear, it first restores changed constraints around the missing dependencies, then retries with all changed constraints if needed.
+- Use `--preserve-all` to check the base install, each extra and each standalone group. If an exported requirement or pinned version is still missing after verification, PipZap keeps the original declarations.
 
 ## Supported Formats
 

@@ -1,7 +1,8 @@
 from copy import deepcopy
-from typing import List, Optional, Set
+from typing import Any, List, Optional, Set
 
 import tomlkit
+from packaging.utils import canonicalize_name
 
 from pipzap.core.dependencies import DepKeyT
 from pipzap.formatting.base import DependenciesFormatter
@@ -47,7 +48,7 @@ class UVFormatter(DependenciesFormatter):
 
     def _filter_section(
         self,
-        section: List[str],
+        section: List[Any],
         keep_keys: Set[DepKeyT],
         group: Optional[str] = None,
         extra: Optional[str] = None,
@@ -63,24 +64,28 @@ class UVFormatter(DependenciesFormatter):
         Returns:
             Filtered list of requirement strings (deduplicated).
         """
-        filtered = []
-        seen_keys: Set[DepKeyT] = set()
+        filtered: List[Any] = []
+        seen: Set[str] = set()
         group_set = frozenset([group]) if group else frozenset()
         extra_set = frozenset([extra]) if extra else frozenset()
 
         for req_str in section:
-            if isinstance(req_str, dict) and "include-group" in req_str:
+            if not isinstance(req_str, str):
                 filtered.append(req_str)
                 continue
 
-            name = parse_requirement_string(req_str).name.lower()
+            name = canonicalize_name(parse_requirement_string(req_str).name)
             key = (name, group_set, extra_set)
 
-            if key in seen_keys:
+            if req_str in seen:
                 continue
 
             if key in keep_keys:
-                seen_keys.add(key)
+                seen.add(req_str)
                 filtered.append(req_str)
 
-        return tomlkit.array(filtered).multiline(True)
+        if filtered == section:
+            return section
+        result = tomlkit.array().multiline(True)
+        result.extend(filtered)
+        return result
