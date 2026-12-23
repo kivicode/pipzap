@@ -70,3 +70,30 @@ def test_invalid_python_version_specifications(make_pyproject):
 
         with pytest.raises(Exception):
             converter.convert_to_uv(ws)
+
+
+def test_project_own_extra_edges_are_not_indirect_markers():
+    """uv.lock lists the project's extras as `marker = "extra == 'dev'"` edges: they must not count as markers."""
+    from pipzap.core.dependencies import Dependency
+    from pipzap.parsing.parser import DependenciesParser
+
+    lock = {
+        "package": [
+            {
+                "name": "proj",
+                "source": {"editable": "."},
+                "dependencies": [{"name": "pytest", "marker": "extra == 'dev'"}],
+            },
+            {
+                "name": "pytest-cov",
+                "source": {"registry": "https://pypi.org/simple"},
+                "dependencies": [{"name": "colorama", "marker": "sys_platform == 'win32'"}],
+            },
+        ]
+    }
+    direct = [Dependency(name="pytest"), Dependency(name="colorama")]
+
+    _, markers = DependenciesParser._build_dependency_graph(lock, direct)
+
+    assert "pytest" not in markers  # own extra declaration
+    assert markers["colorama"] == {"sys_platform == 'win32'"}  # a real condition: still preserved

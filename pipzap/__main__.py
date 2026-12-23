@@ -2,7 +2,7 @@ from .cli import PipZapCLI
 
 
 def main():
-    PipZapCLI().run()
+    raise SystemExit(PipZapCLI().run())
 
 
 if __name__ == "__main__":

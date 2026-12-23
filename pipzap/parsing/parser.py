@@ -1,3 +1,4 @@
+import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import tomlkit
@@ -11,6 +12,10 @@ from pipzap.exceptions import ParsingError
 from pipzap.parsing.workspace import Workspace
 from pipzap.utils.io import read_toml
 from pipzap.utils.requirement_string import parse_requirement_string
+
+
+_EXTRA_ONLY_MARKER = re.compile(r"^\s*extra\s*==\s*'[^']+'(\s+or\s+extra\s*==\s*'[^']+')*\s*$")
+"""A marker that merely says "this edge is the project's own optional-dependency declaration"."""
 
 
 class DependenciesParser:
@@ -137,10 +142,14 @@ class DependenciesParser:
         for package in lock.get("package", []):
             name = canonicalize_name(package["name"])
             key: DepKeyT = (name, frozenset(), frozenset())
+            source = package.get("source", {})
+            is_root = source.get("editable") == "." or source.get("virtual") == "."
             edges: List[DepKeyT] = []
             for entry in package.get("dependencies", []):
                 child = canonicalize_name(entry["name"])
                 if entry.get("marker"):
+                    if is_root and _EXTRA_ONLY_MARKER.fullmatch(entry["marker"]):
+                        continue
                     indirect_markers_map.setdefault(child, set()).add(entry["marker"])
                 else:
                     edges.append((child, frozenset(), frozenset()))

@@ -52,10 +52,10 @@ def test_optional_provider_cannot_remove_base_dependency():
 
 def test_keep_normalizes_and_accumulates():
     args = PipZapCLI().parser.parse_args(["pyproject.toml", "-k", "Some.Pkg", "foo", "--keep", "bar"])
-    assert args.keep == ["Some.Pkg", "foo", "bar"]
+    assert args.ignore == ["Some.Pkg", "foo", "bar"]
     project = parse(["parent", "some_pkg"], [{"name": "parent", "dependencies": [{"name": "some-pkg"}]}])
     assert len(DependencyPruner.prune(project).direct) == 1
-    assert DependencyPruner.prune(project, args.keep).direct == project.direct
+    assert DependencyPruner.prune(project, args.ignore).direct == project.direct
 
 
 def test_distinct_declarations_keep_order():
@@ -88,7 +88,7 @@ def test_keep_before_path_and_noop_in_place(tmp_path, monkeypatch):
     args = cli.parser.parse_args(["-o", str(path), "--override", "--keep", "example", str(path)])
     cli.run(do_raise=True, args=args)
     assert args.file == path
-    assert args.keep == ["example"]
+    assert args.ignore == ["example"]
     assert path.stat().st_mtime_ns == before
 
 
@@ -159,7 +159,7 @@ def test_preserve_all_checks_base_even_when_child_is_in_other_scopes(monkeypatch
         # Simulate a candidate edge that disappears on re-resolution.
         graph = {direct[0].key: [direct[1].key]}
         parsed = ProjectDependencies(direct, graph, SourceFormat.UV, "3.8", uv_pyproject_source=project)
-        assert len(DependencyPruner.prune(parsed).direct) == 3
+        assert DependencyPruner.prune(parsed).direct == [direct[0], direct[3]]
         result = DependencyPruner.prune(parsed, preserve_all=True, workspace=ws)
-        assert result.direct == ([direct[0], *direct[2:]] if transitive else direct)
+        assert result.direct == ([direct[0], direct[3]] if transitive else direct)
         assert (path.read_bytes(), lock.read_bytes()) == before

@@ -91,7 +91,15 @@ class DependencyPruner:
 
     @classmethod
     def _find_redundant_deps(cls, dependencies: ProjectDependencies, keep: List[str]) -> Set[DepKeyT]:
-        """Identifies redundant direct dependencies, preserving those with direct or indirect markers."""
+        """Identifies redundant direct dependencies, preserving those with direct or indirect markers.
+
+        A dependency declared in an extra / dependency group is only redundant if the dependency that
+        brings it in is installed whenever it is: i.e. it lives in the same extra / group, or (extras only,
+        as groups can be synced without the base deps) in the base `[project.dependencies]`. A base dependency
+        is never made redundant by an extra / group one, nor by one with an environment marker.
+        A dependency requesting extras (`pkg[extra]`) is never made redundant, since the transitive edges
+        don't tell whether they bring those extras in.
+        """
         redundant = set()
         kept_names = {canonicalize_name(name) for name in keep}
         protected = {
@@ -105,7 +113,7 @@ class DependencyPruner:
                 continue
 
             for other_dep in dependencies.direct:
-                if other_dep.key == dep.key or other_dep.marker or other_dep.groups or other_dep.extras:
+                if other_dep.key[0] == dep.key[0] or not cls._installed_whenever(other_dep, dep):
                     continue
 
                 # If other_dep can reach dep...
@@ -121,22 +129,40 @@ class DependencyPruner:
 
         return redundant
 
+    @staticmethod
+    def _installed_whenever(other: Dependency, dep: Dependency) -> bool:
+        """Checks that `other` is installed in every environment where `dep` is."""
+        if other.marker is not None:
+            return False  # e.g. `pytest-cov; sys_platform == 'win32'` says nothing about other platforms
+
+        if dep.groups:
+            # Groups can be synced on their own (`uv sync --only-group`), without the base dependencies.
+            return other.groups == dep.groups
+
+        if other.groups:
+            return False
+
+        if dep.extras:
+            return not other.extras or other.extras == dep.extras  # extras are installed on top of the base
+
+        return not other.extras  # a base dependency can only be covered by another base one
+
     @classmethod
     def _is_in_transitive(cls, root: DepKeyT, target: DepKeyT, graph: Dict[DepKeyT, List[DepKeyT]]) -> bool:
-        """Checks if target is in the transitive closure of root."""
+        """Checks if target (by package name) is in the transitive closure of root."""
         visited = set()
         stack = [root]
 
         while stack:
             current = stack.pop()
-            if current == target:
+            if current[0] == target[0]:
                 return True
 
-            if current in visited:
+            if current[0] in visited:
                 continue
 
-            visited.add(current)
-            stack.extend(graph.get(current, []))
+            visited.add(current[0])
+            stack.extend(graph.get(current, graph.get((current[0], frozenset(), frozenset()), [])))
 
         return False
 
