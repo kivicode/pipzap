@@ -50,9 +50,11 @@ def test_cli_error_exit_code(tmp_path, cli_args):
     assert PipZapCLI().run(args=args) == 2
 
 
-@pytest.mark.parametrize("last", ["sub/pyproject.toml", "requirements.txt", "pyproject.toml"])
-def test_cli_ignore_does_not_swallow_the_file(cli_args, last):
+@pytest.mark.parametrize("last", ["sub/pyproject.toml", "existing.txt"])
+def test_cli_ignore_does_not_swallow_the_file(cli_args, tmp_path, monkeypatch, last):
     """`--ignore pytest FILE` is parsed by argparse as two ignored names and no file."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "existing.txt").write_text("")
     args = cli_args(file=None, ignore=["pytest", last])
 
     PipZapCLI._rescue_file_from_ignore(args)
@@ -62,12 +64,12 @@ def test_cli_ignore_does_not_swallow_the_file(cli_args, last):
 
 
 def test_cli_ignore_only_package_names_are_kept(cli_args):
-    args = cli_args(file=None, ignore=["pytest", "coverage"])
+    args = cli_args(file=None, ignore=["pytest", "coverage", "ruamel.yaml"])
 
     PipZapCLI._rescue_file_from_ignore(args)
 
     assert args.file is None
-    assert args.ignore == ["pytest", "coverage"]
+    assert args.ignore == ["pytest", "coverage", "ruamel.yaml"]
 
 
 @pytest.mark.parametrize("configured", ['"torch"', "[1, 2]"])
@@ -77,3 +79,9 @@ def test_cli_ignore_config_must_be_a_list_of_strings(tmp_path, cli_args, configu
 
     with pytest.raises(ValueError, match="must be a list of strings"):
         PipZapCLI._collect_ignored(cli_args(file=pyproject))
+
+
+def test_cli_ignore_is_repeatable_and_multi_value():
+    args = PipZapCLI().parser.parse_args(["-i", "a", "b", "--ignore", "c", "--keep", "d"])
+
+    assert args.ignore == ["a", "b", "c", "d"]

@@ -235,3 +235,15 @@ def test_dependency_with_required_extras_is_never_pruned():
     project = _graph_with_direct_keys(direct, {"fastapi": ["pydantic"], "pydantic": []})
 
     assert sorted(d.name for d in DependencyPruner.prune(project).direct) == ["fastapi", "pydantic"]
+
+
+def test_all_declarations_of_a_key_are_protected_if_one_requests_extras():
+    """`["pydantic[email]", "pydantic"]` in one extra share a key: neither may be pruned."""
+    direct = [
+        _dep("fastapi", extras=["api"]),
+        Dependency(name="pydantic", extras=frozenset(["api"]), required_extras=frozenset(["email"])),
+        _dep("pydantic", extras=["api"]),
+    ]
+    project = _graph_with_direct_keys(direct, {"fastapi": ["pydantic"], "pydantic": []})
+
+    assert sorted(d.name for d in DependencyPruner.prune(project).direct) == ["fastapi", "pydantic", "pydantic"]

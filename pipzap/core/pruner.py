@@ -130,12 +130,14 @@ class DependencyPruner:
         """
         redundant = set()
         keep = [name.lower() for name in keep]
+        # `["pydantic[email]", "pydantic"]` share a key: if any declaration requests extras, protect them all
+        with_extras = {dep.key for dep in dependencies.direct if dep.required_extras}
 
         for dep in dependencies.direct:
             if dep.marker is not None or dep.indirect_markers or dep.name.lower() in keep:
                 continue
 
-            if dep.required_extras:
+            if dep.key in with_extras:
                 continue  # `pydantic` being installed transitively does not mean `pydantic[email]` is
 
             for other_dep in dependencies.direct:

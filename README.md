@@ -35,7 +35,7 @@ repos:
 
 | Flag | Meaning |
 |---|---|
-| `--ignore PKG [PKG ...]` (`-i`, alias `--keep`/`-k`) | Never prune these packages. Also read from `[tool.pipzap] ignore = ["torch"]` in `pyproject.toml` |
+| `--ignore PKG [PKG ...]` (`-i`, alias `--keep`/`-k`; repeatable) | Never prune these packages. Also read from `[tool.pipzap] ignore = ["torch"]` in `pyproject.toml` |
 | `--dry-run` | Write nothing, print the redundant dependencies. Exit code `1` if there are any, `0` if not, `2` on errors |
 
 ```toml

@@ -22,8 +22,6 @@ KNOWN_FORMATTERS: Dict[SourceFormat, Type[DependenciesFormatter]] = {
     SourceFormat.CONDA: CondaFormatter,
 }
 
-_FILE_SUFFIXES = {".toml", ".txt", ".yml", ".yaml", ".lock"}
-
 
 class PipZapCLI:
     def __init__(self) -> None:
@@ -187,7 +185,7 @@ class PipZapCLI:
             return
 
         last = args.ignore[-1]
-        if Path(last).is_file() or "/" in last or "\\" in last or Path(last).suffix in _FILE_SUFFIXES:
+        if Path(last).is_file() or "/" in last or "\\" in last:  # not by suffix: `ruamel.yaml` is a package
             args.file = Path(args.ignore.pop())
             args.ignore = args.ignore or None
 
@@ -242,6 +240,7 @@ class PipZapCLI:
             "--keep",
             dest="ignore",
             type=str,
+            action="extend",
             nargs="+",
             metavar="PACKAGE_NAME",
             help="Never prune these packages (also read from [tool.pipzap] ignore = [...] in pyproject.toml). "
